@@ -29,6 +29,13 @@ func (s *session) solve(ctx context.Context, img []byte, kind, count int) (resul
 			}
 		}()
 	}
+	if s.ocrMode == ocrLLM {
+		return s.solveLLM(ctx, img, count)
+	}
+	return s.solveProvider(ctx, img, kind, count)
+}
+
+func (s *session) solveProvider(ctx context.Context, img []byte, kind, count int) (string, error) {
 	data, _ := json.Marshal(map[string]any{"username": s.api, "password": s.secret, "image": base64.StdEncoding.EncodeToString(img), "typeid": kind})
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -254,7 +261,7 @@ func (s *session) run(ctx context.Context, publish func([]course)) error {
 				}
 			}
 			if prepared.usable() {
-				s.report("使用预识别结果，已申请 " + time.Since(prepared.created).Round(time.Second).String())
+				s.report("使用预获取结果，已申请 " + time.Since(prepared.created).Round(time.Second).String())
 			}
 			if e = s.submit(ctx, item, prepared); e != nil {
 				return e
@@ -271,7 +278,7 @@ func (s *session) run(ctx context.Context, publish func([]course)) error {
 		}
 		if p.waiting > 0 && pending == nil && !prepared.usable() && !s.prefetchOff.Load() {
 			prepared = ticket{}
-			s.report("等待名额，预识别一张验证码，最多使用 55 秒")
+			s.report("等待名额，预获取一张验证码，最多使用 55 秒")
 			ch := make(chan ticket, 1)
 			pending = ch
 			go func() { ch <- s.prepare(ctx, 1) }()

@@ -36,8 +36,12 @@ const (
 
 type settings struct {
 	user, pass, api, secret, keys string
+	baseURL, llmKey, llmModel     string
 	advanced                      bool
 	kind                          int
+	// ocrMode selects the captcha recognizer: 0 keeps the paid provider, 1 uses
+	// an OpenAI-compatible vision model supplied by the user.
+	ocrMode int
 }
 type session struct {
 	diagnostic  bool
@@ -63,7 +67,7 @@ func allowed(u *url.URL) bool {
 }
 func newSession(o settings, report func(string)) *session {
 	jar, _ := cookiejar.New(&cookiejar.Options{PublicSuffixList: publicsuffix.List})
-	return &session{settings: o, client: &http.Client{Jar: jar, Timeout: 30 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+	return &session{settings: o, client: &http.Client{Transport: schoolTransport(), Jar: jar, Timeout: 30 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if len(via) > 10 || !allowed(r.URL) || r.Method != "GET" {
 			return errors.New("跳转异常")
 		}
@@ -224,10 +228,10 @@ func (s *session) login(ctx context.Context) error {
 		}
 		if need || needCode.Match(b) {
 			if s.diagnostic {
-				return errors.New("SSO 要求登录验证码，诊断已停止，未调用图鉴")
+				return errors.New("SSO 要求登录验证码，诊断已停止，未调用识别服务")
 			}
-			if s.api == "" || s.secret == "" {
-				return errors.New("登录需要验证码，请填写图鉴账号及密码")
+			if miss := s.ocrMissing(); miss != "" {
+				return errors.New("登录需要验证码，" + miss)
 			}
 			s.report("正在识别登录验证码")
 			data, _, e := s.request(ctx, sso+"/api/captcha/getCaptcha?rnd="+strconv.FormatInt(time.Now().UnixMilli(), 10), page, url.Values{})

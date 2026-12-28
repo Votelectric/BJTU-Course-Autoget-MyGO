@@ -54,6 +54,13 @@ func (o settings) validate() error {
 	if strings.TrimSpace(o.user) == "" || o.pass == "" {
 		return errors.New("请填写 MIS 账户名和密码")
 	}
+	if o.ocrMode == ocrLLM {
+		if strings.TrimSpace(o.baseURL) == "" || strings.TrimSpace(o.llmKey) == "" || strings.TrimSpace(o.llmModel) == "" {
+			return errors.New("请填写大模型接口地址、密钥和模型名称")
+		}
+		_, err := llmEndpoint(o.baseURL)
+		return err
+	}
 	if strings.TrimSpace(o.api) == "" || o.secret == "" {
 		return errors.New("请填写图鉴账户名和密码")
 	}
@@ -144,6 +151,9 @@ func (v *screen) start() {
 	o.keys = normalizeKeys(o.keys)
 	o.user = strings.TrimSpace(o.user)
 	o.api = strings.TrimSpace(o.api)
+	o.baseURL = strings.TrimSpace(o.baseURL)
+	o.llmKey = strings.TrimSpace(o.llmKey)
+	o.llmModel = strings.TrimSpace(o.llmModel)
 	v.generation++
 	id := v.generation
 	ctx, cancel := context.WithCancel(context.Background())
@@ -155,7 +165,9 @@ func (v *screen) start() {
 	v.elapsed = ""
 	v.failed = false
 	v.note("正在登录统一身份认证")
-	v.refreshBalance()
+	if v.ocrMode != ocrLLM {
+		v.refreshBalance()
+	}
 	update := func(fn func()) {
 		v.win.Update(func() {
 			if v.generation == id && v.cancel != nil && !v.offline {
@@ -216,23 +228,30 @@ func (v *screen) recognition(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().Gap(10).Background(t.Surface).Padding(14).Radius(12).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-			ui.Text(c, "图鉴余额").Bold()
-			balance := v.balance
-			if balance == "" {
-				balance = "—"
+			if v.ocrMode == ocrLLM {
+				ui.Text(c, "大模型识图").Bold()
+				ui.Text(c, strings.TrimSpace(v.llmModel)).TextColor(t.Accent)
+			} else {
+				ui.Text(c, "图鉴余额").Bold()
+				balance := v.balance
+				if balance == "" {
+					balance = "—"
+				}
+				ui.Text(c, balance).TextColor(t.Accent)
 			}
-			ui.Text(c, balance).TextColor(t.Accent)
 			ui.Spacer(c)
-			if ui.Checkbox(c.Key("prefetch"), &v.prefetch, "付费预识别（55 秒）").Changed() && v.active != nil {
+			if ui.Checkbox(c.Key("prefetch"), &v.prefetch, "预获取（55 秒）").Changed() && v.active != nil {
 				v.active.prefetchOff.Store(!v.prefetch)
 				if v.prefetch {
-					v.note("已启用预识别")
+					v.note("已启用预获取")
 				} else {
 					v.note("已停止后台续取，已有验证码可用至过期")
 				}
 			}
-			if ui.Button(c.Key("balance"), "获取余额").Disabled(v.offline || v.balanceCancel != nil || strings.TrimSpace(v.api) == "" || v.secret == "").Clicked() {
-				v.refreshBalance()
+			if v.ocrMode != ocrLLM {
+				if ui.Button(c.Key("balance"), "获取余额").Disabled(v.offline || v.balanceCancel != nil || strings.TrimSpace(v.api) == "" || v.secret == "").Clicked() {
+					v.refreshBalance()
+				}
 			}
 		})
 		ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Center).Children(func() {

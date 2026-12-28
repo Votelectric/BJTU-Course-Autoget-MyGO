@@ -44,16 +44,26 @@ func (v *screen) view(c *ui.Context) {
 					title("统一身份认证")
 					field("user", "MIS 账户名", &v.user, false)
 					field("pass", "MIS 密码", &v.pass, true)
-					title("图鉴识别")
-					field("api", "图鉴 API 账户名", &v.api, false)
-					field("secret", "图鉴 API 密码", &v.secret, true)
+					title("验证码识别")
+					ui.Row(c).Gap(22).Children(func() {
+						ui.Radio(c.Key("ocr-provider"), &v.ocrMode, ocrProvider, "图鉴识别")
+						ui.Radio(c.Key("ocr-llm"), &v.ocrMode, ocrLLM, "大模型识图")
+					})
+					if v.ocrMode == ocrLLM {
+						field("baseurl", "Base URL", &v.baseURL, false)
+						field("llmkey", "API Key", &v.llmKey, true)
+						field("llmmodel", "模型名称", &v.llmModel, false)
+					} else {
+						field("api", "图鉴 API 账户名", &v.api, false)
+						field("secret", "图鉴 API 密码", &v.secret, true)
+					}
 					v.vaultControls(c)
 					title("选课列表")
 					ui.TextArea(c.Key("keys"), &v.keys).Label("选课列表").Placeholder("网球07, C112004B#08").Height(60).FillWidth()
 					muted("指定班级用课程号#班号，保留前导零。多个目标用逗号分隔。")
 					ui.Checkbox(c.Key("advanced"), &v.advanced, "是否抢高级课")
 				})
-				ui.Text(c, "同一账号只开一个客户端。开始后付费识别并自动提交首个匹配班。").FontSize(13).TextColor(t.Warning).FillWidth()
+				ui.Text(c, "同一账号只开一个客户端。开始后自动识别验证码并提交首个匹配班。").FontSize(13).TextColor(t.Warning).FillWidth()
 				ui.Row(c).FillWidth().Gap(10).Children(func() {
 					if busy {
 						if ui.Button(c.Key("stop"), "停止").Grow(1).Height(36).Clicked() {

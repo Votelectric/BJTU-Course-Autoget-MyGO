@@ -85,7 +85,7 @@ func (v *screen) diagnosticView(c *ui.Context) {
 	busy := v.cancel != nil
 	ui.Column(c).Fill().Padding(24).Gap(14).Children(func() {
 		ui.Text(c, "登录诊断").Bold().FontSize(22)
-		ui.Text(c, "仅登录并查询一次课程列表，不提交选课，不调用图鉴。").TextColor(c.Theme().TextMuted)
+		ui.Text(c, "仅登录并查询一次课程列表，不提交选课，不调用识别服务。").TextColor(c.Theme().TextMuted)
 		ui.Row(c).Gap(14).Disabled(busy).Children(func() {
 			ui.Radio(c.Key("required"), &v.kind, 0, "必修课")
 			ui.Radio(c.Key("elective"), &v.kind, 1, "任选课")
