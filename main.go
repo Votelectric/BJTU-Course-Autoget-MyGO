@@ -37,10 +37,12 @@ func (v *screen) view(c *ui.Context) {
 			ui.Column(c).Width(318).FillHeight().Background(t.Surface).Radius(14).Padding(18).Gap(12).Children(func() {
 				ui.Scroll(c).Grow(1).FillWidth().Gap(8).Disabled(busy).Children(func() {
 					title("课程类型")
-					ui.Row(c).Gap(18).Children(func() {
+					ui.Row(c).Gap(16).Children(func() {
 						ui.Radio(c.Key("required"), &v.kind, kindRequired, "必修课")
 						ui.Radio(c.Key("restudy"), &v.kind, kindRestudy, "重修")
 						ui.Radio(c.Key("cross"), &v.kind, kindCross, "跨年级")
+					})
+					ui.Row(c).Gap(16).Children(func() {
 						ui.Radio(c.Key("elective"), &v.kind, kindElective, "任选课")
 						ui.Radio(c.Key("auto"), &v.kind, kindAuto, "自动")
 					})
