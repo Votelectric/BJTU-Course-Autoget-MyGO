@@ -34,6 +34,39 @@ const (
 	userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:162.0) Gecko/20100101 Firefox/162.0"
 )
 
+// Course types offered on the selection page.
+const (
+	kindRequired = 0
+	kindElective = 1
+	kindRestudy  = 2
+	kindCross    = 3
+	kindAuto     = 4
+)
+
+// Where a row came from. Cross-grade rows need an extra flag on submit.
+const (
+	sourceRequired = "required"
+	sourceRestudy  = "restudy"
+	sourceCross    = "cross"
+	sourceElective = "elective"
+)
+
+// tableSpec describes how one course table is laid out.
+type tableSpec struct {
+	source            string
+	table             int
+	restudy           bool
+	nameCol, seatsCol int
+	notice            bool
+}
+
+var specs = map[int]tableSpec{
+	kindRequired: {source: sourceRequired, table: 1, nameCol: 1, seatsCol: 2, notice: true},
+	kindRestudy:  {source: sourceRestudy, table: 2, restudy: true, nameCol: 1, seatsCol: 2, notice: true},
+	kindElective: {source: sourceElective, table: 0, nameCol: 2, seatsCol: 3},
+	kindCross:    {source: sourceCross, table: 0, nameCol: 2, seatsCol: 3},
+}
+
 type settings struct {
 	user, pass, api, secret, keys string
 	baseURL, llmKey, llmModel     string
@@ -51,6 +84,9 @@ type session struct {
 	ocr     *http.Client
 	report  func(string)
 	targets map[string]string
+	// manual carries an answer typed by the operator while recognition runs.
+	manual       chan string
+	crossRetryAt time.Time
 
 	show func([]byte, int, string, time.Duration)
 }
@@ -72,9 +108,12 @@ func newSession(o settings, report func(string)) *session {
 			return errors.New("跳转异常")
 		}
 		return nil
-	}}, ocr: &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, report: report}
+	}}, ocr: &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, report: report, manual: make(chan string, 1)}
 }
-func (s *session) request(ctx context.Context, target, ref string, form url.Values) ([]byte, string, error) {
+
+// do issues one school request. follow=false keeps the first response so the
+// caller can tell a stage that is not open from a normal page.
+func (s *session) do(ctx context.Context, target, ref string, form url.Values, follow bool) (*http.Response, error) {
 	method := "GET"
 	var body io.Reader
 	if form != nil {
@@ -83,7 +122,7 @@ func (s *session) request(ctx context.Context, target, ref string, form url.Valu
 	}
 	r, e := http.NewRequestWithContext(ctx, method, target, body)
 	if e != nil || !allowed(r.URL) {
-		return nil, "", errors.New("学校服务地址异常")
+		return nil, errors.New("学校服务地址异常")
 	}
 	r.Header.Set("User-Agent", userAgent)
 	if ref != "" {
@@ -93,7 +132,7 @@ func (s *session) request(ctx context.Context, target, ref string, form url.Valu
 		r.Header.Set("Origin", "https://"+r.URL.Host)
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
-	if target == aa+"/captcha/refresh/" || strings.HasPrefix(target, sso+"/api/captcha/") {
+	if target == aa+"/captcha/refresh/" || target == action+"submit" || strings.HasPrefix(target, sso+"/api/captcha/") {
 		r.Header.Set("X-Requested-With", "XMLHttpRequest")
 	}
 	c := *s.client
@@ -112,13 +151,21 @@ func (s *session) request(ctx context.Context, target, ref string, form url.Valu
 			return nil
 		}
 	}
-	submit := target == action+"submit"
-	if submit {
+	if !follow {
 		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 	resp, e := c.Do(r)
 	if e != nil {
-		return nil, "", errors.New("无法连接学校服务，请检查网络或校园网访问权限")
+		return nil, errors.New("无法连接学校服务，请检查网络或校园网访问权限")
+	}
+	return resp, nil
+}
+
+func (s *session) request(ctx context.Context, target, ref string, form url.Values) ([]byte, string, error) {
+	submit := target == action+"submit"
+	resp, e := s.do(ctx, target, ref, form, !submit)
+	if e != nil {
+		return nil, "", e
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusForbidden && s.diagnostic {
@@ -149,6 +196,14 @@ func tags(n *html.Node, t string) (out []*html.Node) {
 		}
 	}
 	return
+}
+func byID(n *html.Node, id string) *html.Node {
+	for a := range n.Descendants() {
+		if a.Type == html.ElementNode && attr(a, "id") == id {
+			return a
+		}
+	}
+	return nil
 }
 func content(n *html.Node) string {
 	var b strings.Builder
@@ -250,7 +305,7 @@ func (s *session) login(ctx context.Context) error {
 			if e != nil || len(raw) == 0 {
 				return errors.New("验证码图片异常")
 			}
-			ans, e := s.solve(ctx, raw, 3, 1)
+			ans, e := s.solve(ctx, raw, captchaLogin, 1)
 			if e != nil {
 				return e
 			}
@@ -306,7 +361,7 @@ func (s *session) link(ctx context.Context) error {
 
 type course struct {
 	ID, Name, Teacher, Seats  string
-	Code, Notice              string
+	Code, Notice, Source      string
 	Closed, OtherSelected     bool
 	Available, Selected, Full bool
 }
@@ -330,12 +385,32 @@ func (o settings) matches(name string) bool {
 	}
 	return false
 }
+
+// parse resolves the table that matches the selected course type.
 func (o settings) parse(b []byte) ([]course, error) {
+	spec, ok := specs[o.kind]
+	if !ok {
+		return nil, errors.New("请选择课程类型")
+	}
+	return o.parseTable(b, spec)
+}
+
+func (o settings) parseTable(b []byte, spec tableSpec) ([]course, error) {
 	d, _ := html.Parse(bytes.NewReader(b))
-	tables := tags(d, "table")
-	idx, col := 1-o.kind, 1+o.kind
-	if len(tables) <= idx {
-		return nil, errors.New("未找到课程表，请检查选课开放时间或重新登录")
+	var table *html.Node
+	if spec.restudy {
+		if holder := byID(d, "restudy"); holder != nil {
+			if found := tags(holder, "table"); len(found) > 0 {
+				table = found[0]
+			}
+		}
+	}
+	if table == nil {
+		tables := tags(d, "table")
+		if len(tables) <= spec.table {
+			return nil, errors.New("未找到课程表，请检查选课开放时间或重新登录")
+		}
+		table = tables[spec.table]
 	}
 	var out []course
 	selected := map[string]bool{}
@@ -345,18 +420,18 @@ func (o settings) parse(b []byte) ([]course, error) {
 			notices[strings.TrimSuffix(id, "_notice")] = content(node)
 		}
 	}
-	for _, row := range tags(tables[idx], "tr") {
+	for _, row := range tags(table, "tr") {
 		cells := tags(row, "td")
 		if len(cells) < 7 {
 			continue
 		}
-		name := content(cells[col])
+		name := content(cells[spec.nameCol])
 		status := strings.TrimSpace(content(cells[0]))
-		item := course{Name: name, Teacher: content(cells[6]), Seats: content(cells[col+1]), Selected: strings.Contains(status, "已选"), Full: strings.Contains(status, "无余量"), Closed: strings.Contains(status, "选课完")}
+		item := course{Name: name, Teacher: content(cells[6]), Seats: content(cells[spec.seatsCol]), Source: spec.source, Selected: strings.Contains(status, "已选"), Full: strings.Contains(status, "无余量"), Closed: strings.Contains(status, "选课完")}
 		if m := coursePrefix.FindStringSubmatch(name); m != nil {
 			item.Code = strings.ToUpper(m[1])
 		}
-		if len(cells) > 8 && o.kind == 0 {
+		if spec.notice && len(cells) > 8 {
 			item.Notice = content(cells[8])
 		}
 		var box *html.Node
@@ -400,19 +475,125 @@ func (o settings) parse(b []byte) ([]course, error) {
 	}
 	return out, nil
 }
-func (s *session) list(ctx context.Context) ([]course, error) {
-	target := selectURL
-	if s.kind == 1 {
-		target = action + "load&iframe=school&page=1&perpage=1000"
+
+func iframeURL(source string) string {
+	return action + "load&iframe=" + source + "&page=1&perpage=1000"
+}
+
+// iframe reads an elective or cross-grade table. The school redirects these to
+// the required-course page while the stage is closed, so redirects are not
+// followed: a redirect means the stage is not open, not that rows are missing.
+func (s *session) iframe(ctx context.Context, source string) ([]byte, error) {
+	label := "任选课"
+	if source == sourceCross {
+		label = "跨年级选课"
 	}
-	b, page, e := s.request(ctx, target, aa+"/notice/item/", nil)
+	resp, e := s.do(ctx, iframeURL(source), aa+"/notice/item/", nil, false)
+	if e != nil {
+		return nil, e
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		target := ""
+		if loc, err := url.Parse(resp.Header.Get("Location")); err == nil {
+			abs := resp.Request.URL.ResolveReference(loc)
+			target = abs.Host + abs.Path
+			if strings.TrimSuffix(abs.String(), "/") == strings.TrimSuffix(selectURL, "/") {
+				return nil, fmt.Errorf("当前阶段未开放%s：教务系统将%s请求重定向到必修/限选选课页，请等待%s开放后再重试", label, label, label)
+			}
+			lower := strings.ToLower(abs.Path)
+			if strings.Contains(lower, "/login") || strings.Contains(lower, "/sso") || strings.Contains(lower, "/auth") {
+				return nil, errors.New("登录会话已失效，请重新登录后再试")
+			}
+		}
+		return nil, fmt.Errorf("%s页面被重定向到 %s，当前阶段可能未开放%s", label, target, label)
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("%s失败 · %s · HTTP %d", schoolStage(resp.Request), resp.Request.Method, resp.StatusCode)
+	}
+	b, e := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if e != nil || len(b) >= 16<<20 {
+		return nil, fmt.Errorf("%s · 响应不完整", schoolStage(resp.Request))
+	}
+	return b, nil
+}
+
+func (s *session) list(ctx context.Context) ([]course, error) {
+	if s.kind == kindAuto {
+		return s.listAuto(ctx)
+	}
+	spec, ok := specs[s.kind]
+	if !ok {
+		return nil, errors.New("请选择课程类型")
+	}
+	if spec.source == sourceElective || spec.source == sourceCross {
+		b, e := s.iframe(ctx, spec.source)
+		if e != nil {
+			return nil, e
+		}
+		return s.parseTable(b, spec)
+	}
+	b, page, e := s.request(ctx, selectURL, aa+"/notice/item/", nil)
 	if e != nil {
 		return nil, e
 	}
 	if !strings.HasPrefix(page, aa+"/course_selection/") {
 		return nil, errors.New("教务会话失效或尚未开放")
 	}
-	return s.parse(b)
+	return s.parseTable(b, spec)
+}
+
+// listAuto merges the required, restudy and cross-grade tables. A closed
+// cross-grade stage is retried once a minute instead of every poll.
+func (s *session) listAuto(ctx context.Context) ([]course, error) {
+	b, page, e := s.request(ctx, selectURL, aa+"/notice/item/", nil)
+	if e != nil {
+		return nil, e
+	}
+	if !strings.HasPrefix(page, aa+"/course_selection/") {
+		return nil, errors.New("教务会话失效或尚未开放")
+	}
+	out, err := s.parseTable(b, specs[kindRequired])
+	if err != nil {
+		return nil, err
+	}
+	if rows, err := s.parseTable(b, specs[kindRestudy]); err == nil {
+		out = append(out, rows...)
+	}
+	if now := time.Now(); now.After(s.crossRetryAt) {
+		cross, err := s.iframe(ctx, sourceCross)
+		switch {
+		case err != nil && strings.Contains(err.Error(), "会话已失效"):
+			return nil, err
+		case err != nil && strings.Contains(err.Error(), "未开放跨年级选课"):
+			s.crossRetryAt = now.Add(time.Minute)
+		case err != nil:
+			s.report("自动模式拉取跨年级课表失败 · " + err.Error())
+		default:
+			if rows, err := s.parseTable(cross, specs[kindCross]); err == nil {
+				out = append(out, rows...)
+			}
+		}
+	}
+	return dedupe(out), nil
+}
+
+// dedupe drops rows repeated across tables so one class is never submitted twice.
+func dedupe(rows []course) []course {
+	seen := map[string]bool{}
+	out := make([]course, 0, len(rows))
+	for _, r := range rows {
+		key := r.ID
+		if key == "" {
+			key = identity(r) + "\x00" + r.Source
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, r)
+	}
+	return out
 }
 
 func enabledCheckbox(i *html.Node) bool {

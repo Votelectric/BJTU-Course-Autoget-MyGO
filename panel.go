@@ -24,6 +24,7 @@ type screen struct {
 	rows                                    []course
 	events                                  []string
 	status, balance, answer, elapsed, stage string
+	manual                                  string
 	picture                                 ui.ImageSource
 	failed, offline                         bool
 	generation, lookup                      int
@@ -37,7 +38,7 @@ func (v *screen) note(msg string) {
 	}
 }
 func (o settings) validate() error {
-	if o.kind != 0 && o.kind != 1 {
+	if o.kind < kindRequired || o.kind > kindAuto {
 		return errors.New("请选择课程类型")
 	}
 	if strings.TrimSpace(o.keys) == "" {
@@ -211,7 +212,7 @@ func (v *screen) start() {
 }
 func (v *screen) showImage(img []byte, kind int, result string, d time.Duration) {
 	v.stage = "选课验证码"
-	if kind == 3 {
+	if kind == captchaLogin {
 		v.stage = "登录验证码"
 	}
 	v.picture = nil
@@ -224,6 +225,22 @@ func (v *screen) showImage(img []byte, kind int, result string, d time.Duration)
 		v.elapsed = fmt.Sprintf("%d ms", d.Milliseconds())
 	}
 }
+// sendManual hands a typed answer to the running task. Recognition waits for
+// it only while a captcha is being solved, so a stale answer is dropped.
+func (v *screen) sendManual() {
+	answer := strings.TrimSpace(v.manual)
+	if v.active == nil || answer == "" {
+		return
+	}
+	v.manual = ""
+	select {
+	case v.active.manual <- answer:
+		v.note("已提交手动验证码")
+	default:
+		v.note("当前没有等待输入的验证码")
+	}
+}
+
 func (v *screen) recognition(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().Gap(10).Background(t.Surface).Padding(14).Radius(12).Children(func() {
@@ -282,6 +299,12 @@ func (v *screen) recognition(c *ui.Context) {
 				ui.Text(c, "识别结果    "+result)
 				ui.Text(c, "识别耗时    "+elapsed).TextColor(t.TextMuted)
 			})
+		})
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.TextInput(c.Key("manual"), &v.manual).Placeholder("自动识别失败时在此输入验证码").FillWidth().Height(34).Disabled(v.active == nil)
+			if ui.Button(c.Key("manual-send"), "提交").Height(34).Disabled(v.active == nil || strings.TrimSpace(v.manual) == "").Clicked() {
+				v.sendManual()
+			}
 		})
 	})
 }

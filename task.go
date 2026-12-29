@@ -15,6 +15,10 @@ import (
 	"time"
 )
 
+// manualWindow is how long an operator gets to type an answer after automatic
+// recognition has failed.
+const manualWindow = 5 * time.Second
+
 // Only captcha images and the separate recognition account go to the provider.
 func (s *session) solve(ctx context.Context, img []byte, kind, count int) (result string, err error) {
 	if s.show != nil {
@@ -29,8 +33,67 @@ func (s *session) solve(ctx context.Context, img []byte, kind, count int) (resul
 			}
 		}()
 	}
+	if s.manual == nil {
+		return s.recognize(ctx, img, kind, count)
+	}
+	// Drop an answer typed for an earlier captcha.
+drain:
+	for {
+		select {
+		case <-s.manual:
+		default:
+			break drain
+		}
+	}
+	type outcome struct {
+		answer string
+		err    error
+	}
+	auto := make(chan outcome, 1)
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		answer, err := s.recognize(rctx, img, kind, count)
+		auto <- outcome{answer, err}
+	}()
+	// Whichever arrives first wins, so a slow model cannot cost a seat.
+	var autoErr error
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case o := <-auto:
+		if o.err == nil && o.answer != "" {
+			return o.answer, nil
+		}
+		autoErr = o.err
+	case typed := <-s.manual:
+		if answer := cleanCaptcha(typed, kind); answer != "" {
+			s.report("使用手动输入的验证码")
+			return answer, nil
+		}
+	}
+	// Recognition failed; give the operator a short window to answer by hand.
+	timer := time.NewTimer(manualWindow)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case typed := <-s.manual:
+		if answer := cleanCaptcha(typed, kind); answer != "" {
+			s.report("使用手动输入的验证码")
+			return answer, nil
+		}
+	case <-timer.C:
+	}
+	if autoErr != nil {
+		return "", autoErr
+	}
+	return "", errors.New("识别失败")
+}
+
+func (s *session) recognize(ctx context.Context, img []byte, kind, count int) (string, error) {
 	if s.ocrMode == ocrLLM {
-		return s.solveLLM(ctx, img, count)
+		return s.solveLLM(ctx, img, kind, count)
 	}
 	return s.solveProvider(ctx, img, kind, count)
 }
@@ -100,6 +163,30 @@ func (t ticket) usable() bool {
 
 var validKey = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
+// captchaImage downloads one captcha image. The server sometimes answers with
+// an error page or an empty body, so the response is checked before it is used.
+func (s *session) captchaImage(ctx context.Context, target, key string) ([]byte, error) {
+	resp, e := s.do(ctx, target, selectURL, nil, true)
+	if e != nil {
+		return nil, fmt.Errorf("获取教务验证码图片失败 · %w", e)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("获取教务验证码图片失败 · %s · HTTP %d", schoolStage(resp.Request), resp.StatusCode)
+	}
+	if _, err := captchaImageURL(resp.Request.URL.String(), key); err != nil {
+		return nil, errors.New("教务验证码图片响应异常，请重新登录")
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "" && !strings.HasPrefix(ct, "image/") {
+		return nil, errors.New("教务验证码图片响应异常，请重新登录")
+	}
+	b, e := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if e != nil || len(b) == 0 || len(b) >= 16<<20 {
+		return nil, errors.New("教务验证码图片响应异常，请重新登录")
+	}
+	return b, nil
+}
+
 func (s *session) prepare(ctx context.Context, n int) (t ticket) {
 	t.created = time.Now()
 	parent := ctx
@@ -114,35 +201,35 @@ func (s *session) prepare(ctx context.Context, n int) (t ticket) {
 			t = ticket{err: errTicketExpired}
 		}
 	}()
-	b, _, e := s.request(ctx, aa+"/captcha/refresh/", selectURL, nil)
-	if e != nil {
-		t.err = fmt.Errorf("刷新教务验证码失败 · %w", e)
+	// A bad captcha response is retried immediately with a fresh key.
+	for range 3 {
+		b, _, e := s.request(ctx, aa+"/captcha/refresh/", selectURL, nil)
+		if e != nil {
+			t.err = fmt.Errorf("刷新教务验证码失败 · %w", e)
+			return
+		}
+		var obj struct {
+			Key      string
+			ImageURL string `json:"image_url"`
+		}
+		if json.Unmarshal(b, &obj) != nil || !validKey.MatchString(obj.Key) {
+			t.err = errors.New("刷新教务验证码失败，未返回有效标识，请检查选课开放时间")
+			return
+		}
+		target, err := captchaImageURL(obj.ImageURL, obj.Key)
+		if err != nil {
+			t.err = err
+			return
+		}
+		img, err := s.captchaImage(ctx, target, obj.Key)
+		if err != nil {
+			t.err = err
+			continue
+		}
+		t.key = obj.Key
+		t.answer, t.err = s.solve(ctx, img, captchaCourse, n)
 		return
 	}
-	var obj struct {
-		Key      string
-		ImageURL string `json:"image_url"`
-	}
-	if json.Unmarshal(b, &obj) != nil || !validKey.MatchString(obj.Key) {
-		t.err = errors.New("刷新教务验证码失败，未返回有效标识，请检查选课开放时间")
-		return
-	}
-	t.key = obj.Key
-	target, err := captchaImageURL(obj.ImageURL, t.key)
-	if err != nil {
-		t.err = err
-		return
-	}
-	img, page, e := s.request(ctx, target, selectURL, nil)
-	if e != nil {
-		t.err = fmt.Errorf("获取教务验证码图片失败 · %w", e)
-		return
-	}
-	if _, err = captchaImageURL(page, t.key); err != nil || len(img) == 0 {
-		t.err = errors.New("教务验证码图片响应异常，请重新登录")
-		return
-	}
-	t.answer, t.err = s.solve(ctx, img, 16, n)
 	return
 }
 
@@ -166,7 +253,13 @@ func (s *session) submit(ctx context.Context, item course, t ticket) error {
 		if !t.usable() {
 			return errTicketExpired
 		}
-		_, _, e := s.request(ctx, action+"submit", selectURL, url.Values{"checkboxs": {item.ID}, "hashkey": {t.key}, "answer": {t.answer}})
+		form := url.Values{"checkboxs": {item.ID}, "hashkey": {t.key}, "answer": {t.answer}}
+		ref := selectURL
+		if item.Source == sourceCross {
+			form.Set("is_cross", "true")
+			ref = action + "load&iframe=cross"
+		}
+		_, _, e := s.request(ctx, action+"submit", ref, form)
 		uncertain := errors.New("提交结果未知，请在教务系统核对后再操作")
 		if e != nil {
 			return uncertain
@@ -175,11 +268,17 @@ func (s *session) submit(ctx context.Context, item course, t ticket) error {
 		if e != nil || !strings.HasPrefix(page, selectURL) {
 			return uncertain
 		}
-		m := feedback.FindSubmatch(b)
-		if m == nil {
+		// The page can carry several messages; judging only the first one
+		// misreads a result that follows a notice.
+		found := feedback.FindAllSubmatch(b, -1)
+		if len(found) == 0 {
 			return uncertain
 		}
-		message := string(m[1])
+		parts := make([]string, 0, len(found))
+		for _, m := range found {
+			parts = append(parts, string(m[1]))
+		}
+		message := strings.Join(parts, "\n")
 		if strings.Contains(message, "验证码") && attempt == 0 {
 			s.report("验证码被拒，换新验证码重试")
 			t = ticket{}
@@ -291,7 +390,7 @@ func (s *session) run(ctx context.Context, publish func([]course)) error {
 		}
 	}
 }
-func identity(r course) string { return r.Name + "\x00" + r.Teacher }
+func identity(r course) string { return r.Name + "\x00" + r.Teacher + "\x00" + r.Source }
 func identities(rows []course) map[string]string {
 	m := map[string]string{}
 	for _, r := range rows {

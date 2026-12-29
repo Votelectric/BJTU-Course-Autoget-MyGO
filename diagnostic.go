@@ -87,8 +87,10 @@ func (v *screen) diagnosticView(c *ui.Context) {
 		ui.Text(c, "登录诊断").Bold().FontSize(22)
 		ui.Text(c, "仅登录并查询一次课程列表，不提交选课，不调用识别服务。").TextColor(c.Theme().TextMuted)
 		ui.Row(c).Gap(14).Disabled(busy).Children(func() {
-			ui.Radio(c.Key("required"), &v.kind, 0, "必修课")
-			ui.Radio(c.Key("elective"), &v.kind, 1, "任选课")
+			ui.Radio(c.Key("required"), &v.kind, kindRequired, "必修课")
+			ui.Radio(c.Key("restudy"), &v.kind, kindRestudy, "重修")
+			ui.Radio(c.Key("cross"), &v.kind, kindCross, "跨年级")
+			ui.Radio(c.Key("elective"), &v.kind, kindElective, "任选课")
 		})
 		ui.TextInput(c.Key("mis"), &v.user).Placeholder("MIS 账户名").FillWidth().Height(36).Disabled(busy)
 		ui.TextInput(c.Key("pass"), &v.pass).Password().Placeholder("MIS 密码").FillWidth().Height(36).Disabled(busy)
