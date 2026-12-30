@@ -105,7 +105,7 @@ func TestMonitorRenewal(t *testing.T) {
 		s.prefetchOff.Store(true)
 		time.Sleep(70 * time.Second)
 		synctest.Wait()
-		if len(requests) != 2 || requests[1].Sub(requests[0]) != 56*time.Second {
+		if len(requests) != 2 || requests[1].Sub(requests[0]) < ticketLifetime || requests[1].Sub(requests[0]) >= ticketLifetime+pollInterval {
 			t.Fatal("unexpected renewal", requests)
 		}
 		s.prefetchOff.Store(false)

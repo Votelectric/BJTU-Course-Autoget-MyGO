@@ -49,7 +49,7 @@ func TestPanel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	v.cancel = cancel
-	v.note("监测中 · 1 门待确认，2 秒后刷新")
+	v.note("监测中 · 1 门待确认，0.5 秒后刷新")
 	img := ui.Render(v.view, 970, 800, 1)
 	if path := os.Getenv("COURSE_PREVIEW"); path != "" {
 		f, e := os.Create(path)

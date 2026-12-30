@@ -85,6 +85,8 @@ type ticket struct {
 // Count from the refresh request, including image download and recognition.
 const ticketLifetime = time.Minute - 5*time.Second
 
+const pollInterval = 500 * time.Millisecond
+
 var errTicketExpired = errors.New("验证码已超过 55 秒，未提交")
 
 func (t ticket) usable() bool {
@@ -205,11 +207,11 @@ func (s *session) run(ctx context.Context, publish func([]course)) error {
 		}
 		publish(rows)
 		if len(rows) == 0 {
-			s.report("暂未匹配课程，2 秒后刷新")
+			s.report("暂未匹配课程，0.5 秒后刷新")
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(2 * time.Second):
+			case <-time.After(pollInterval):
 				continue
 			}
 		}
@@ -276,11 +278,11 @@ func (s *session) run(ctx context.Context, publish func([]course)) error {
 			pending = ch
 			go func() { ch <- s.prepare(ctx, 1) }()
 		}
-		s.report(fmt.Sprintf("监测中 · %d 门待确认，2 秒后刷新", waiting))
+		s.report(fmt.Sprintf("监测中 · %d 门待确认，0.5 秒后刷新", waiting))
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(2 * time.Second):
+		case <-time.After(pollInterval):
 		}
 	}
 }

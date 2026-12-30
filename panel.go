@@ -223,10 +223,10 @@ func (v *screen) recognition(c *ui.Context) {
 			}
 			ui.Text(c, balance).TextColor(t.Accent)
 			ui.Spacer(c)
-			if ui.Checkbox(c.Key("prefetch"), &v.prefetch, "付费预识别（55 秒）").Changed() && v.active != nil {
+			if ui.Checkbox(c.Key("prefetch"), &v.prefetch, "提前获取验证码").Changed() && v.active != nil {
 				v.active.prefetchOff.Store(!v.prefetch)
 				if v.prefetch {
-					v.note("已启用预识别")
+					v.note("已启用提前获取验证码")
 				} else {
 					v.note("已停止后台续取，已有验证码可用至过期")
 				}
