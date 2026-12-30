@@ -197,12 +197,23 @@ func (s *session) run(ctx context.Context, publish func([]course)) error {
 	}
 	s.report("登录成功，开始监测 · " + s.keys)
 	var pending chan ticket
+	var pendingCancel context.CancelFunc
 	var prepared ticket
 	sent := map[string]bool{}
+	discardPending := func() {
+		if pendingCancel != nil {
+			pendingCancel()
+			pendingCancel = nil
+		}
+		pending = nil
+	}
 
 	for {
 		rows, e := s.list(ctx)
 		if e != nil {
+			if errors.Is(e, errSessionLost) {
+				discardPending()
+			}
 			return e
 		}
 		publish(rows)
@@ -221,7 +232,7 @@ func (s *session) run(ctx context.Context, publish func([]course)) error {
 		if pending != nil {
 			select {
 			case prepared = <-pending:
-				pending = nil
+				discardPending()
 				if prepared.err != nil && !errors.Is(prepared.err, errTicketExpired) {
 					return prepared.err
 				}
@@ -247,7 +258,7 @@ func (s *session) run(ctx context.Context, publish func([]course)) error {
 			if pending != nil {
 				select {
 				case prepared = <-pending:
-					pending = nil
+					discardPending()
 					if prepared.err != nil && !errors.Is(prepared.err, errTicketExpired) {
 						return prepared.err
 					}
@@ -275,8 +286,9 @@ func (s *session) run(ctx context.Context, publish func([]course)) error {
 			prepared = ticket{}
 			s.report("等待名额，预识别一张验证码，最多使用 55 秒")
 			ch := make(chan ticket, 1)
-			pending = ch
-			go func() { ch <- s.prepare(ctx, 1) }()
+			pctx, pcancel := context.WithCancel(ctx)
+			pending, pendingCancel = ch, pcancel
+			go func() { defer pcancel(); ch <- s.prepare(pctx, 1) }()
 		}
 		s.report(fmt.Sprintf("监测中 · %d 门待确认，0.5 秒后刷新", waiting))
 		select {

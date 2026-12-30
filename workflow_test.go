@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"github.com/egoist/mygo/ui"
 	"image/png"
 	"net/http"
@@ -117,5 +118,39 @@ func TestSingleStart(t *testing.T) {
 	})
 	if e := s.run(ctx, func([]course) {}); e != nil || logins != 1 || posts != 1 || queries != 4 || images != 2 {
 		t.Fatal(e, logins, posts, queries, images)
+	}
+}
+
+func TestSessionLossError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	s := newSession(settings{keys: "英语"}, func(string) {})
+	var logins, queries int
+	s.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.String() {
+		case home:
+			logins++
+			return reply(r, "ok"), nil
+		case module:
+			return reply(r, `<form action="https://aa.bjtu.edu.cn/"></form>`), nil
+		case aa + "/?":
+			return reply(r, "ok"), nil
+		case selectURL:
+			queries++
+			if queries == 1 {
+				res := reply(r, "")
+				res.StatusCode = 302
+				res.Header.Set("Location", aa+"/client/login/")
+				return res, nil
+			}
+			return reply(r, "<table></table><table><tr><td>已选</td><td>英语</td><td>0</td><td></td><td></td><td></td><td>张老师</td></tr></table>"), nil
+		case aa + "/client/login/":
+			return reply(r, "login"), nil
+		}
+		t.Fatal("unexpected request", r.URL.String())
+		return nil, nil
+	})
+	if e := s.run(ctx, func([]course) {}); !errors.Is(e, errSessionLost) || logins != 1 || queries != 1 {
+		t.Fatal(e, logins, queries)
 	}
 }

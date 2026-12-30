@@ -26,6 +26,7 @@ type screen struct {
 	status, balance, answer, elapsed, stage string
 	picture                                 ui.ImageSource
 	failed, offline                         bool
+	autoReconnect                           bool
 	generation, lookup                      int
 }
 
@@ -113,7 +114,7 @@ func (v *screen) clear() {
 	if v.balanceCancel != nil {
 		v.balanceCancel()
 	}
-	*v = screen{win: v.win, prefetch: v.prefetch, saved: v.saved, vaultIssue: v.vaultIssue, settings: settings{kind: -1}, offline: v.offline, generation: v.generation + 1, lookup: v.lookup + 1}
+	*v = screen{win: v.win, prefetch: v.prefetch, autoReconnect: v.autoReconnect, saved: v.saved, vaultIssue: v.vaultIssue, settings: settings{kind: -1}, offline: v.offline, generation: v.generation + 1, lookup: v.lookup + 1}
 }
 func (v *screen) toggleService() {
 	v.offline = !v.offline
@@ -188,6 +189,9 @@ func (v *screen) start() {
 				v.note("服务已停止")
 			case stopped:
 				v.note("任务已停止。如已发出提交，请核对教务记录")
+			case errors.Is(err, errSessionLost) && v.autoReconnect:
+				v.note("教务会话失效，正在自动重新开始")
+				v.start()
 			case err != nil:
 				v.failed = true
 				v.note(err.Error())

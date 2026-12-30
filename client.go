@@ -405,10 +405,12 @@ func (s *session) list(ctx context.Context) ([]course, error) {
 		return nil, e
 	}
 	if !strings.HasPrefix(page, aa+"/course_selection/") {
-		return nil, errors.New("教务会话失效或尚未开放")
+		return nil, errSessionLost
 	}
 	return s.parse(b)
 }
+
+var errSessionLost = errors.New("教务会话失效或尚未开放")
 
 func enabledCheckbox(i *html.Node) bool {
 	for n := i; n != nil; n = n.Parent {

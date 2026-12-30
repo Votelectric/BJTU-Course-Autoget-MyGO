@@ -53,6 +53,7 @@ func (v *screen) view(c *ui.Context) {
 					muted("指定班级用课程号#班号，保留前导零。多个目标用逗号分隔。")
 				})
 				ui.Text(c, "同一账号只开一个客户端。开始后提前获取验证码并自动提交首个匹配班。").FontSize(13).TextColor(t.Warning).FillWidth()
+				ui.Checkbox(c.Key("reconnect"), &v.autoReconnect, "失效自动重连")
 				ui.Row(c).FillWidth().Gap(10).Children(func() {
 					if busy {
 						if ui.Button(c.Key("stop"), "停止").Grow(1).Height(36).Clicked() {
