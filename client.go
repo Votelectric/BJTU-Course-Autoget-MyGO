@@ -36,7 +36,6 @@ const (
 
 type settings struct {
 	user, pass, api, secret, keys string
-	advanced                      bool
 	kind                          int
 }
 type session struct {
@@ -311,7 +310,7 @@ func (o settings) matches(name string) bool {
 	text := strings.Join(strings.Fields(name), "")
 	for _, key := range strings.Split(normalizeKeys(o.keys), ",") {
 		key = strings.Join(strings.Fields(key), "")
-		if key == "" || strings.Contains(key, "#") || (!o.advanced && strings.Contains(name, "高级") && !strings.Contains(key, "高级")) {
+		if key == "" || strings.Contains(key, "#") {
 			continue
 		}
 		_, rest, ok := strings.Cut(text, key)

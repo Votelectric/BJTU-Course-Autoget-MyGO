@@ -51,7 +51,6 @@ func (v *screen) view(c *ui.Context) {
 					title("选课列表")
 					ui.TextArea(c.Key("keys"), &v.keys).Label("选课列表").Placeholder("网球07, C112004B#08").Height(60).FillWidth()
 					muted("指定班级用课程号#班号，保留前导零。多个目标用逗号分隔。")
-					ui.Checkbox(c.Key("advanced"), &v.advanced, "是否抢高级课")
 				})
 				ui.Text(c, "同一账号只开一个客户端。开始后提前获取验证码并自动提交首个匹配班。").FontSize(13).TextColor(t.Warning).FillWidth()
 				ui.Row(c).FillWidth().Gap(10).Children(func() {

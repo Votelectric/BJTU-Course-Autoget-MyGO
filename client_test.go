@@ -55,9 +55,6 @@ func TestCourseTable(t *testing.T) {
 		if err != nil || len(rows) != 1 || !rows[0].Available || rows[0].Teacher != "张老师" {
 			t.Fatal(rows, err)
 		}
-		if o.matches("高级英语") {
-			t.Fatal("advanced matched")
-		}
 		if _, err = o.parse(nil); err == nil {
 			t.Fatal("missing table")
 		}
